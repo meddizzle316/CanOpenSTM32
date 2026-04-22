@@ -10,6 +10,8 @@
 
 #include "CANopen.h"
 #include "main.h"
+#include "CO_storageBlank.h"
+
 
 /* CANHandle : Pass in the CAN Handle to this function and it wil be used for all CAN Communications. It can be FDCan or CAN
  * and CANOpenSTM32 Driver will take of care of handling that
@@ -47,25 +49,37 @@ typedef struct {
 
     void (*HWInitFunction)(); /* Pass in the function that initialize the CAN peripheral, usually MX_CAN_Init */
 
-    uint8_t outStatusLEDGreen; // This will be updated by the stack - Use them for the LED management
-    uint8_t outStatusLEDRed;   // This will be updated by the stack - Use them for the LED management
-    CO_t* canOpenStack;
+    uint8_t             outStatusLEDGreen; // This will be updated by the stack - Use them for the LED management
+    uint8_t             outStatusLEDRed;   // This will be updated by the stack - Use them for the LED management
+    CO_t*               canOpenStack;
+    uint32_t            time_old; 
+    uint32_t            time_current;
+    CO_ReturnError_t    err;
+    uint32_t            storageInitError; 
+    OD_t                *OD; 
+    CO_config_t*        coConfig;   // NULL = use compiled defaults; set before canopen_app_init()
+    void*               persistCommAddr;   // set to &OD_PERSIST_COMM or &OD2_PERSIST_COMM
+    size_t              persistCommSize;   // set to sizeof(OD_PERSIST_COMM) or sizeof(OD2_PERSIST_COMM)
+#if (CO_CONFIG_STORAGE) & CO_CONFIG_STORAGE_ENABLE
+    CO_storage_t        storage;
+    CO_storage_entry_t  storageEntry;
+#endif
 
 } CANopenNodeSTM32;
 
 
 // In order to use CANOpenSTM32, you'll have it have a canopenNodeSTM32 structure somewhere in your codes, it is usually residing in CO_app_STM32.c
-extern CANopenNodeSTM32* canopenNodeSTM32;
+// extern CANopenNodeSTM32* canopenNodeSTM32;
 
 
 /* This function will initialize the required CANOpen Stack objects, allocate the memory and prepare stack for communication reset*/
 int canopen_app_init(CANopenNodeSTM32* canopenSTM32);
 /* This function will reset the CAN communication periperhal and also the CANOpen stack variables */
-int canopen_app_resetCommunication();
+int canopen_app_resetCommunication(CANopenNodeSTM32* canopenNodeSTM32);
 /* This function will check the input buffers and any outstanding tasks that are not time critical, this function should be called regurarly from your code (i.e from your while(1))*/
-void canopen_app_process();
+void canopen_app_process(CANopenNodeSTM32* node);
 /* Thread function executes in constant intervals, this function can be called from FreeRTOS tasks or Timers ********/
-void canopen_app_interrupt(void);
+void canopen_app_interrupt(CANopenNodeSTM32* node);
 
 #ifdef __cplusplus
 }

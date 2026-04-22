@@ -32,14 +32,20 @@
 
 #include "CO_storageBlank.h"
 #include "OD.h"
+#include "../SEGGER_RTT/SEGGER_RTT.h"
 
-CANopenNodeSTM32*
-    canopenNodeSTM32; // It will be set by canopen_app_init and will be used across app to get access to CANOpen objects
+
+
+
+// CANopenNodeSTM32*
+//     canopenNodeSTM32; // It will be set by canopen_app_init and will be used across app to get access to CANOpen objects
 
 /* Printf function of CanOpen app */
-#ifndef log_printf
-#define log_printf(macropar_message, ...) printf(macropar_message, ##__VA_ARGS__)
-#endif
+
+
+#define log_printf(macropar_message, ...) SEGGER_RTT_printf(0, macropar_message, ##__VA_ARGS__)
+// #define log_printf(macropar_message, ...) printf(macropar_message, ##__VA_ARGS__)
+//   SEGGER_RTT_printf(0, "Hello from STM32H745 CM4!\r\n");
 
 /* default values for CO_CANopenInit() */
 #define NMT_CONTROL                                                                                                    \
@@ -52,40 +58,50 @@ CANopenNodeSTM32*
 #define OD_STATUS_BITS       NULL
 
 /* Global variables and objects */
-CO_t* CO = NULL; /* CANopen object */
+
 
 // Global variables
-uint32_t time_old, time_current;
-CO_ReturnError_t err;
+// uint32_t time_old, time_current;
+// CO_ReturnError_t err;
 
 /* This function will basically setup the CANopen node */
 int
-canopen_app_init(CANopenNodeSTM32* _canopenNodeSTM32) {
+canopen_app_init(CANopenNodeSTM32* node) {
 
-    // Keep a copy global reference of canOpenSTM32 Object
-    canopenNodeSTM32 = _canopenNodeSTM32;
+    CO_t* CO = NULL; /* CANopen object */
+    CO_ReturnError_t err;
+    // // Keep a copy global reference of canOpenSTM32 Object
+    // canopenNodeSTM32 = _canopenNodeSTM32;
 
 #if (CO_CONFIG_STORAGE) & CO_CONFIG_STORAGE_ENABLE
-    static CO_storage_t storage;
-    static CO_storage_entry_t storageEntries[] = {{.addr = &OD_PERSIST_COMM,
-                                                   .len = sizeof(OD_PERSIST_COMM),
-                                                   .subIndexOD = 2,
-                                                   .attr = CO_storage_cmd | CO_storage_restore,
-                                                   .addrNV = NULL}};
-    uint8_t storageEntriesCount = sizeof(storageEntries) / sizeof(storageEntries[0]);
-    uint32_t storageInitError = 0;
+    // static CO_storage_t storage;
+    node->storageEntry = (CO_storage_entry_t){
+        .addr = node->persistCommAddr, 
+        .len = node->persistCommSize, 
+        .subIndexOD = 2, 
+        .attr = CO_storage_cmd | CO_storage_restore, 
+        .addrNV = NULL
+    };
+    // static CO_storage_entry_t storageEntries[] = {{.addr = &OD_PERSIST_COMM,
+    //                                                .len = sizeof(OD_PERSIST_COMM),
+    //                                                .subIndexOD = 2,
+    //                                                .attr = CO_storage_cmd | CO_storage_restore,
+    //                                                .addrNV = NULL}};
+    // uint8_t storageEntriesCount = sizeof(storageEntries) / sizeof(storageEntries[0]);
+    // uint32_t storageInitError = 0;
 #endif
 
     /* Allocate memory */
-    CO_config_t* config_ptr = NULL;
-#ifdef CO_MULTIPLE_OD
-    /* example usage of CO_MULTIPLE_OD (but still single OD here) */
-    CO_config_t co_config = {0};
-    OD_INIT_CONFIG(co_config); /* helper macro from OD.h */
-    co_config.CNT_LEDS = 1;
-    co_config.CNT_LSS_SLV = 1;
-    config_ptr = &co_config;
-#endif /* CO_MULTIPLE_OD */
+    CO_config_t* config_ptr = node->coConfig;
+// #ifdef CO_MULTIPLE_OD
+//     /* example usage of CO_MULTIPLE_OD (but still single OD here) */
+//     // CO_config_t co_config = {0};
+//     // OD_INIT_CONFIG(co_config); /* helper macro from OD.h */
+//     // co_config.CNT_LEDS = 1;
+//     // co_config.CNT_LSS_SLV = 1;
+//     // config_ptr = &co_config;
+  
+// #endif /* CO_MULTIPLE_OD */
 
     uint32_t heapMemoryUsed;
     CO = CO_new(config_ptr, &heapMemoryUsed);
@@ -96,66 +112,83 @@ canopen_app_init(CANopenNodeSTM32* _canopenNodeSTM32) {
         log_printf("Allocated %" PRIu32 " bytes for CANopen objects\n", heapMemoryUsed);
     }
 
-    canopenNodeSTM32->canOpenStack = CO;
+    node->canOpenStack = CO;
 
 #if (CO_CONFIG_STORAGE) & CO_CONFIG_STORAGE_ENABLE
-    err = CO_storageBlank_init(&storage, CO->CANmodule, OD_ENTRY_H1010_storeParameters,
-                               OD_ENTRY_H1011_restoreDefaultParameters, storageEntries, storageEntriesCount,
-                               &storageInitError);
+    // err = CO_storageBlank_init(&storage, CO->CANmodule, OD_ENTRY_H1010_storeParameters,
+    //                            OD_ENTRY_H1011_restoreDefaultParameters, storageEntries, storageEntriesCount,
+    //                            &node->storageInitError);
+    err = CO_storageBlank_init(&node->storage, CO->CANmodule, OD_find(node->OD, 0x1010),    
+                               OD_find(node->OD, 0x1011), &node->storageEntry, 1,
+                               &node->storageInitError);
 
     if (err != CO_ERROR_NO && err != CO_ERROR_DATA_CORRUPT) {
-        log_printf("Error: Storage %d\n", storageInitError);
+        log_printf("Error: Storage %d\n", node->storageInitError);
         return 2;
     }
 #endif
 
-    canopen_app_resetCommunication();
+    canopen_app_resetCommunication(node);
     return 0;
 }
 
 int
-canopen_app_resetCommunication() {
+canopen_app_resetCommunication(CANopenNodeSTM32* node) {
     /* CANopen communication reset - initialize CANopen objects *******************/
+    CO_ReturnError_t err;
     log_printf("CANopenNode - Reset communication...\n");
 
     /* Wait rt_thread. */
-    CO->CANmodule->CANnormal = false;
+    node->canOpenStack->CANmodule->CANnormal = false;
 
     /* Enter CAN configuration. */
-    CO_CANsetConfigurationMode((void*)canopenNodeSTM32);
-    CO_CANmodule_disable(CO->CANmodule);
+    CO_CANsetConfigurationMode((void*)node);
+    CO_CANmodule_disable(node->canOpenStack->CANmodule);
 
     /* initialize CANopen */
-    err = CO_CANinit(CO, canopenNodeSTM32, 0); // Bitrate for STM32 microcontroller is being set in MXCube Settings
+    err = CO_CANinit(node->canOpenStack, node, 0); // Bitrate for STM32 microcontroller is being set in MXCube Settings
     if (err != CO_ERROR_NO) {
         log_printf("Error: CAN initialization failed: %d\n", err);
         return 1;
     }
 
-    CO_LSS_address_t lssAddress = {.identity = {.vendorID = OD_PERSIST_COMM.x1018_identity.vendor_ID,
-                                                .productCode = OD_PERSIST_COMM.x1018_identity.productCode,
-                                                .revisionNumber = OD_PERSIST_COMM.x1018_identity.revisionNumber,
-                                                .serialNumber = OD_PERSIST_COMM.x1018_identity.serialNumber}};
-    err = CO_LSSinit(CO, &lssAddress, &canopenNodeSTM32->desiredNodeID, &canopenNodeSTM32->baudrate);
-    if (err != CO_ERROR_NO) {
-        log_printf("Error: LSS slave initialization failed: %d\n", err);
-        return 2;
-    }
+    // CO_LSS_address_t lssAddress = {.identity = {.vendorID = OD_PERSIST_COMM.x1018_identity.vendor_ID,
+    //                                             .productCode = OD_PERSIST_COMM.x1018_identity.productCode,
+    //                                             .revisionNumber = OD_PERSIST_COMM.x1018_identity.revisionNumber,
+    //                                             .serialNumber = OD_PERSIST_COMM.x1018_identity.serialNumber}};
 
-    canopenNodeSTM32->activeNodeID = canopenNodeSTM32->desiredNodeID;
+    // if the config provided indicates the node is an LSS slave, then initialize LSS slave with the identity information from OD 0x1018
+    if (node->canOpenStack->config->CNT_LSS_SLV == 1U){
+        CO_LSS_address_t lssAddress = {0};
+        OD_entry_t* identEntry = OD_find(node->OD, 0x1018);
+        if (identEntry != NULL) {
+            OD_get_u32(identEntry, 0x01, &lssAddress.identity.vendorID,       true);
+            OD_get_u32(identEntry, 0x02, &lssAddress.identity.productCode,    true);
+            OD_get_u32(identEntry, 0x03, &lssAddress.identity.revisionNumber, true);
+            OD_get_u32(identEntry, 0x04, &lssAddress.identity.serialNumber,   true);
+        }
+
+        err = CO_LSSinit(node->canOpenStack, &lssAddress, &node->desiredNodeID, &node->baudrate);
+        // err = CO_LSSinit(node->canOpenStack, &lssAddress, &node->desiredNodeID, &node->baudrate);
+        if (err != CO_ERROR_NO) {
+            log_printf("Error: LSS slave initialization failed: %d\n", err);
+            return 2;
+        }
+    }
+    node->activeNodeID = node->desiredNodeID;
     uint32_t errInfo = 0;
 
-    err = CO_CANopenInit(CO,                   /* CANopen object */
+    err = CO_CANopenInit(node->canOpenStack,  /* CANopen object */
                          NULL,                 /* alternate NMT */
                          NULL,                 /* alternate em */
-                         OD,                   /* Object dictionary */
+                         node->OD,             /* Object dictionary */
                          OD_STATUS_BITS,       /* Optional OD_statusBits */
                          NMT_CONTROL,          /* CO_NMT_control_t */
                          FIRST_HB_TIME,        /* firstHBTime_ms */
                          SDO_SRV_TIMEOUT_TIME, /* SDOserverTimeoutTime_ms */
                          SDO_CLI_TIMEOUT_TIME, /* SDOclientTimeoutTime_ms */
                          SDO_CLI_BLOCK,        /* SDOclientBlockTransfer */
-                         canopenNodeSTM32->activeNodeID, &errInfo);
+                         node->activeNodeID, &errInfo);
     if (err != CO_ERROR_NO && err != CO_ERROR_NODE_ID_UNCONFIGURED_LSS) {
         if (err == CO_ERROR_OD_PARAMETERS) {
             log_printf("Error: Object Dictionary entry 0x%" PRIx32 "\n", errInfo);
@@ -165,7 +198,7 @@ canopen_app_resetCommunication() {
         return 3;
     }
 
-    err = CO_CANopenInitPDO(CO, CO->em, OD, canopenNodeSTM32->activeNodeID, &errInfo);
+    err = CO_CANopenInitPDO(node->canOpenStack, node->canOpenStack->em, node->OD, node->activeNodeID, &errInfo);
     if (err != CO_ERROR_NO && err != CO_ERROR_NODE_ID_UNCONFIGURED_LSS) {
         if (err == CO_ERROR_OD_PARAMETERS) {
             log_printf("Error: Object Dictionary entry 0x%" PRIx32 "\n", errInfo);
@@ -176,16 +209,16 @@ canopen_app_resetCommunication() {
     }
 
     /* Configure Timer interrupt function for execution every 1 millisecond */
-    HAL_TIM_Base_Start_IT(canopenNodeSTM32->timerHandle); //1ms interrupt
+    HAL_TIM_Base_Start_IT(node->timerHandle); //1ms interrupt
 
     /* Configure CAN transmit and receive interrupt */
 
     /* Configure CANopen callbacks, etc */
-    if (!CO->nodeIdUnconfigured) {
+    if (!node->canOpenStack->nodeIdUnconfigured) {
 
 #if (CO_CONFIG_STORAGE) & CO_CONFIG_STORAGE_ENABLE
-        if (storageInitError != 0) {
-            CO_errorReport(CO->em, CO_EM_NON_VOLATILE_MEMORY, CO_EMC_HARDWARE, storageInitError);
+        if (node->storageInitError != 0) {
+            CO_errorReport(node->canOpenStack->em, CO_EM_NON_VOLATILE_MEMORY, CO_EMC_HARDWARE, node->storageInitError);
         }
 #endif
     } else {
@@ -193,38 +226,39 @@ canopen_app_resetCommunication() {
     }
 
     /* start CAN */
-    CO_CANsetNormalMode(CO->CANmodule);
+    CO_CANsetNormalMode(node->canOpenStack->CANmodule);
 
     log_printf("CANopenNode - Running...\n");
     fflush(stdout);
-    time_old = time_current = HAL_GetTick();
+    node->time_old = node->time_current = HAL_GetTick();
     return 0;
 }
 
 void
-canopen_app_process() {
+canopen_app_process(CANopenNodeSTM32* node) {
     /* loop for normal program execution ******************************************/
     /* get time difference since last function call */
-    time_current = HAL_GetTick();
+    node->time_current = HAL_GetTick();
 
-    if ((time_current - time_old) > 0) { // Make sure more than 1ms elapsed
+    if ((node->time_current - node->time_old) > 0) { // Make sure more than 1ms elapsed
         /* CANopen process */
         CO_NMT_reset_cmd_t reset_status;
-        uint32_t timeDifference_us = (time_current - time_old) * 1000;
-        time_old = time_current;
-        reset_status = CO_process(CO, false, timeDifference_us, NULL);
-        canopenNodeSTM32->outStatusLEDRed = CO_LED_RED(CO->LEDs, CO_LED_CANopen);
-        canopenNodeSTM32->outStatusLEDGreen = CO_LED_GREEN(CO->LEDs, CO_LED_CANopen);
+        uint32_t timeDifference_us = (node->time_current - node->time_old) * 1000;
+        node->time_old = node->time_current;
+        reset_status = CO_process(node->canOpenStack, false, timeDifference_us, NULL);
+        node->outStatusLEDRed = CO_LED_RED(node->canOpenStack->LEDs, CO_LED_CANopen);
+        node->outStatusLEDGreen = CO_LED_GREEN(node->canOpenStack->LEDs, CO_LED_CANopen);
 
         if (reset_status == CO_RESET_COMM) {
             /* delete objects from memory */
-        	HAL_TIM_Base_Stop_IT(canopenNodeSTM32->timerHandle);
-            CO_CANsetConfigurationMode((void*)canopenNodeSTM32);
-            CO_delete(CO);
+        	HAL_TIM_Base_Stop_IT(node->timerHandle);
+            CO_CANsetConfigurationMode((void*)node);
+            CO_delete(node->canOpenStack);
             log_printf("CANopenNode Reset Communication request\n");
-            canopen_app_init(canopenNodeSTM32); // Reset Communication routine
+            canopen_app_init(node); // Reset Communication routine
         } else if (reset_status == CO_RESET_APP) {
-            log_printf("CANopenNode Device Reset\n");
+            log_printf("CANopenNode Device Reset (reset_status=%d)\n", reset_status);
+            HAL_Delay(10); // let RTT flush before reset
             HAL_NVIC_SystemReset(); // Reset the STM32 Microcontroller
         }
     }
@@ -232,24 +266,24 @@ canopen_app_process() {
 
 /* Thread function executes in constant intervals, this function can be called from FreeRTOS tasks or Timers ********/
 void
-canopen_app_interrupt(void) {
-    CO_LOCK_OD(CO->CANmodule);
-    if (!CO->nodeIdUnconfigured && CO->CANmodule->CANnormal) {
+canopen_app_interrupt(CANopenNodeSTM32* node) {
+    CO_LOCK_OD(node->canOpenStack->CANmodule);
+    if (!node->canOpenStack->nodeIdUnconfigured && node->canOpenStack->CANmodule->CANnormal) {
         bool_t syncWas = false;
         /* get time difference since last function call */
         uint32_t timeDifference_us = 1000; // 1ms second
 
 #if (CO_CONFIG_SYNC) & CO_CONFIG_SYNC_ENABLE
-        syncWas = CO_process_SYNC(CO, timeDifference_us, NULL);
+        syncWas = CO_process_SYNC(node->canOpenStack, timeDifference_us, NULL);
 #endif
 #if (CO_CONFIG_PDO) & CO_CONFIG_RPDO_ENABLE
-        CO_process_RPDO(CO, syncWas, timeDifference_us, NULL);
+        CO_process_RPDO(node->canOpenStack, syncWas, timeDifference_us, NULL);
 #endif
 #if (CO_CONFIG_PDO) & CO_CONFIG_TPDO_ENABLE
-        CO_process_TPDO(CO, syncWas, timeDifference_us, NULL);
+        CO_process_TPDO(node->canOpenStack, syncWas, timeDifference_us, NULL);
 #endif
 
         /* Further I/O or nonblocking application code may go here. */
     }
-    CO_UNLOCK_OD(CO->CANmodule);
+    CO_UNLOCK_OD(node->canOpenStack->CANmodule);
 }

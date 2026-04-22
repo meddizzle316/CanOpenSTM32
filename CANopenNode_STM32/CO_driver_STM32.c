@@ -32,7 +32,19 @@
 #include "CO_app_STM32.h"
 
 /* Local CAN module object */
-static CO_CANmodule_t* CANModule_local = NULL; /* Local instance of global CAN module */
+#define CO_STM32_MAX_CAN_MODULES 3  // FDCAN1/2/3
+static CO_CANmodule_t* CANModule_instances[CO_STM32_MAX_CAN_MODULES] = {NULL};
+static uint8_t canModuleCount = 0;
+
+ static CO_CANmodule_t* get_module_for_handle(FDCAN_HandleTypeDef* hfdcan) {
+      for (uint8_t i = 0; i < canModuleCount; i++) {
+          if (((CANopenNodeSTM32*)CANModule_instances[i]->CANptr)->CANHandle == hfdcan) {
+              return CANModule_instances[i];
+          }
+      }
+      return NULL;
+  }
+// static CO_CANmodule_t* CANModule_local = NULL; /* Local instance of global CAN module */
 
 /* CAN masks for identifiers */
 #define CANID_MASK 0x07FF /*!< CAN standard ID mask */
@@ -89,8 +101,8 @@ CO_CANmodule_init(CO_CANmodule_t* CANmodule, void* CANptr, CO_CANrx_t rxArray[],
     CANmodule->CANptr = CANptr;
 
     /* Keep a local copy of CANModule */
-    CANModule_local = CANmodule;
-
+    // CANModule_local = CANmodule;
+    CANModule_instances[canModuleCount++] = CANmodule;  // register the canmodule as part of the global array of canmodules
     /* Configure object variables */
     CANmodule->rxArray = rxArray;
     CANmodule->rxSize = rxSize;
@@ -568,15 +580,15 @@ prv_read_can_received_msg(CAN_HandleTypeDef* hcan, uint32_t fifo, uint32_t fifo_
      * Hardware filters are not used for the moment
      * \todo: Implement hardware filters...
      */
-    if (CANModule_local->useCANrxFilters) {
+    if (get_module_for_handle(hfdcan)->useCANrxFilters) {
         __BKPT(0);
     } else {
         /*
          * We are not using hardware filters, hence it is necessary
          * to manually match received message ID with all buffers
          */
-        buffer = CANModule_local->rxArray;
-        for (index = CANModule_local->rxSize; index > 0U; --index, ++buffer) {
+        buffer = get_module_for_handle(hfdcan)->rxArray;
+        for (index = get_module_for_handle(hfdcan)->rxSize; index > 0U; --index, ++buffer) {
             if (((rcvMsgIdent ^ buffer->ident) & buffer->mask) == 0U) {
                 messageFound = 1;
                 break;
@@ -625,10 +637,10 @@ HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef* hfdcan, uint32_t RxFifo1ITs) {
  */
 void
 HAL_FDCAN_TxBufferCompleteCallback(FDCAN_HandleTypeDef* hfdcan, uint32_t BufferIndexes) {
-    CANModule_local->firstCANtxMessage = false;            /* First CAN message (bootup) was sent successfully */
-    CANModule_local->bufferInhibitFlag = false;            /* Clear flag from previous message */
-    if (CANModule_local->CANtxCount > 0U) {                /* Are there any new messages waiting to be send */
-        CO_CANtx_t* buffer = &CANModule_local->txArray[0]; /* Start with first buffer handle */
+    get_module_for_handle(hfdcan)->firstCANtxMessage = false;            /* First CAN message (bootup) was sent successfully */
+    get_module_for_handle(hfdcan)->bufferInhibitFlag = false;            /* Clear flag from previous message */
+    if (get_module_for_handle(hfdcan)->CANtxCount > 0U) {                /* Are there any new messages waiting to be send */
+        CO_CANtx_t* buffer = &get_module_for_handle(hfdcan)->txArray[0]; /* Start with first buffer handle */
         uint16_t i;
 
         /*
@@ -639,20 +651,20 @@ HAL_FDCAN_TxBufferCompleteCallback(FDCAN_HandleTypeDef* hfdcan, uint32_t BufferI
          * (unless you can guarantee no higher priority interrupt will try to access to FDCAN instance and send data,
          *  then no need to lock interrupts..)
          */
-        CO_LOCK_CAN_SEND(CANModule_local);
-        for (i = CANModule_local->txSize; i > 0U; --i, ++buffer) {
+        CO_LOCK_CAN_SEND(get_module_for_handle(hfdcan));
+        for (i = get_module_for_handle(hfdcan)->txSize; i > 0U; --i, ++buffer) {
             /* Try to send message */
             if (buffer->bufferFull) {
-                if (prv_send_can_message(CANModule_local, buffer)) {
+                if (prv_send_can_message(get_module_for_handle(hfdcan), buffer)) {
                     buffer->bufferFull = false;
-                    CANModule_local->CANtxCount--;
-                    CANModule_local->bufferInhibitFlag = buffer->syncFlag;
+                    get_module_for_handle(hfdcan)->CANtxCount--;
+                    get_module_for_handle(hfdcan)->bufferInhibitFlag = buffer->syncFlag;
                 } else {
                     break;  // if we could not send the message, break out of the loop (the tx buffers are full)
                 }
             }
         }
-        CO_UNLOCK_CAN_SEND(CANModule_local);
+        CO_UNLOCK_CAN_SEND(get_module_for_handle(hfdcan));
     }
 }
 #else
@@ -718,16 +730,16 @@ CO_CANinterrupt_TX(CO_CANmodule_t* CANmodule, uint32_t MailboxNumber) {
 
 void
 HAL_CAN_TxMailbox0CompleteCallback(CAN_HandleTypeDef* hcan) {
-    CO_CANinterrupt_TX(CANModule_local, CAN_TX_MAILBOX0);
+    CO_CANinterrupt_TX(get_module_for_handle(hfdcan), CAN_TX_MAILBOX0);
 }
 
 void
 HAL_CAN_TxMailbox1CompleteCallback(CAN_HandleTypeDef* hcan) {
-    CO_CANinterrupt_TX(CANModule_local, CAN_TX_MAILBOX0);
+    CO_CANinterrupt_TX(get_module_for_handle(hfdcan), CAN_TX_MAILBOX0);
 }
 
 void
 HAL_CAN_TxMailbox2CompleteCallback(CAN_HandleTypeDef* hcan) {
-    CO_CANinterrupt_TX(CANModule_local, CAN_TX_MAILBOX0);
+    CO_CANinterrupt_TX(get_module_for_handle(hfdcan), CAN_TX_MAILBOX0);
 }
 #endif
